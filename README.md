@@ -13,6 +13,15 @@
 It combines the upstream `hermes-lcm` architecture with the extra hardening and ergonomics carried over from `lossless-claw-enhanced`.
 The core idea still comes from the [LCM paper](https://papers.voltropy.com/LCM) by Ehrlich & Blackman (Voltropy PBC, Feb 2026).
 
+## References
+
+This repository is a fusion built from two codebases:
+
+- [stephenschoettler/hermes-lcm](https://github.com/stephenschoettler/hermes-lcm) — base Hermes LCM architecture and plugin/runtime shape
+- [win4r/lossless-claw-enhanced](https://github.com/win4r/lossless-claw-enhanced) — enhancement source for the extra hardening and ergonomics merged here
+
+The runtime plugin names remain the same (`hermes-lcm` and `lcm`), but the public repo is maintained as `hermes-lcm-enhanced`.
+
 ---
 
 ## The Problem
