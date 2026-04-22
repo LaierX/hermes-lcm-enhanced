@@ -6,12 +6,12 @@
 [![Release](https://img.shields.io/github/v/release/LaierX/hermes-lcm-enhanced)](https://github.com/LaierX/hermes-lcm-enhanced/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Lossless Context Management plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent)**
+**hermes-lcm-enhanced** is a fused lossless-context plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 
 > Bounded context, unbounded memory. Nothing is ever lost.
 
-Based on the [LCM paper](https://papers.voltropy.com/LCM) by Ehrlich & Blackman (Voltropy PBC, Feb 2026).
-Built as a Hermes-compatible lossless context management plugin.
+It combines the upstream `hermes-lcm` architecture with the extra hardening and ergonomics carried over from `lossless-claw-enhanced`.
+The core idea still comes from the [LCM paper](https://papers.voltropy.com/LCM) by Ehrlich & Blackman (Voltropy PBC, Feb 2026).
 
 ---
 
@@ -37,43 +37,49 @@ into anything that was compacted.
   <img src="docs/architecture.png" alt="Architecture" width="700">
 </p>
 
-## Why This Plugin
+## Why hermes-lcm-enhanced
 
-~5,000 lines of Python. Zero external dependencies. 200+ tests that run standalone in under a second. Full lossless context management — immutable-first store, hierarchical DAG, agent retrieval tools, guided compression, assembly guardrails, session filtering — in a single lightweight plugin that drops into Hermes with no build step, no runtime overhead, and nothing to configure beyond `context.engine: lcm`.
+`hermes-lcm-enhanced` keeps the Hermes LCM core while folding in the practical hardening that was merged during enhancement work.
+It is still a lightweight standalone plugin, but the focus is broader than the base LCM docs: better real-chat hygiene, multilingual token handling, safer structured content, and a clearer install path for Hermes users.
 
-## What It Does
+## What hermes-lcm-enhanced includes
 
-- **Immutable-first store** — every message persisted in SQLite, with only narrow explicit opt-in GC tombstones for already-externalized summarized tool results
-- **Summary DAG** — hierarchical compaction (D0 minutes → D1 hours → D2 days)
-- **3-level escalation** — L1 detailed → L2 bullets → L3 deterministic truncate (guaranteed convergence)
-- **Agent tools** — `lcm_grep`, `lcm_describe`, `lcm_expand`, `lcm_expand_query` for structured retrieval
-- **Large tool-output handling** — opt-in externalization for oversized tool results, inspectable later via `externalized_ref`
-- **Optional transcript GC** — opt-in rewrite of already-externalized summarized tool-result rows to compact GC placeholders instead of deleting them
-- **Current-turn search** — live messages ingested before tool execution
-- **Assistant error hygiene** — empty or aborted assistant stubs are skipped before storage, while partial error content is still preserved
-- **CJK-aware token fallback** — multilingual text estimates stay closer to real tokenizer output when tiktoken is unavailable
-- **Session filtering** — exclude noisy sessions entirely or mark them read-only with glob patterns
-- **Profile-scoped** — separate DB per Hermes profile
+### Base LCM capabilities
+
+- **Immutable-first storage** — every message is persisted in SQLite, with only narrow opt-in GC tombstones for already-externalized summarized tool results
+- **Hierarchical summary DAG** — compaction across depth levels so older context stays recoverable instead of disappearing into a flat summary
+- **Lossless retrieval tools** — `lcm_grep`, `lcm_describe`, `lcm_expand`, and `lcm_expand_query` for structured drill-down and synthesis
+- **Source/session filtering** — precise recall control for the active session, older sessions, or source-limited retrieval
+- **Large-output handling** — opt-in externalization for oversized tool results, with later inspection through `externalized_ref`
+- **Optional transcript GC** — already-externalized tool-result rows can be rewritten into compact placeholders instead of being kept inline forever
+- **Profile-scoped installs** — each Hermes profile can keep its own isolated LCM store and plugin checkout
+
+### Enhancements merged into this repo
+
+- **Current-turn search** — live messages are ingested before tool execution, so the current turn can be searched immediately
+- **Assistant error hygiene** — empty or aborted assistant stubs are skipped before storage, while partial error content is preserved
+- **Multilingual token fallback** — CJK-aware token estimation stays closer to real tokenizer output when `tiktoken` is unavailable
+- **Structured content safety** — nested or block-based message content is normalized more reliably before storage and counting
 
 ## LCM vs built-in compression
 
-The important distinction is **not** "LCM keeps raw data on disk while Hermes built-in compression deletes it everywhere."
+The important distinction is **not** "Hermes built-in compression is bad and LCM is good." They solve different layers.
 
-Hermes core persists original conversation history to `state.db` before built-in compression rewrites the active prompt window. That means built-in compression is still lossy in the **active context**, but earlier content can remain recoverable later through Hermes' broader history path such as `session_search`.
+Hermes core still persists original conversation history to `state.db` before built-in compression rewrites the active prompt window. That means the host can keep broader history, while the live context window can still lose detail under pressure.
 
-`hermes-lcm` solves a different problem:
+`hermes-lcm-enhanced` fills the plugin-side gap:
 
-- it keeps a plugin-local immutable store and DAG specifically for lossless drill-down
-- it gives the agent a direct in-plugin recall path for compacted current-session history via `lcm_grep`, `lcm_describe`, `lcm_expand`, and `lcm_expand_query`
-- it avoids relying on an auxiliary cross-session retrieval step just to recover details from the conversation that was compacted in front of the agent
-- its DAG/source-lineage rules make retrieval behavior more explicit and stable
+- it keeps a plugin-local immutable store and summary DAG for lossless drill-down inside the active session
+- it gives the agent direct recall paths via `lcm_grep`, `lcm_describe`, `lcm_expand`, and `lcm_expand_query`
+- it reduces the need to fall back to host-level cross-session search just to recover details from a compacted conversation
+- it adds hygiene and counting improvements that make the plugin behave better in real chats, especially with messy assistant errors, structured payloads, and multilingual text
 
 So the practical comparison is:
 
-- **Built-in compression** — active-context loss is possible, but persisted history may still be recoverable later through a separate host-level path
-- **LCM** — the agent gets an explicit, lossless, current-session recall path inside the plugin itself
+- **Built-in compression** — preserves host history, but can still shrink the live prompt window into something lossy
+- **hermes-lcm-enhanced** — keeps a direct, recoverable, plugin-local path for the session details that matter most to the agent
 
-That is why LCM positioning should focus on **retrieval quality, autonomy, and drill-down behavior**, not on claiming that Hermes core has no persisted record of pre-compression history.
+That is why this repo should be described as a fused Hermes LCM plugin, not as a copy of the base compression system.
 
 ## Requirements
 
@@ -349,19 +355,21 @@ This surface is **disabled by default** and requires `LCM_ENABLE_SLASH_COMMAND=1
 
 The cleanup path stays intentionally narrow and backup-first; broader retention/prune workflows should still start with diagnostics before any apply/delete step.
 
-## How It Works
+## Runtime flow
 
-1. **Ingest** — every message persisted verbatim in an immutable SQLite store
-2. **Compact** — when context pressure builds, older messages outside the fresh tail are summarized into D0 leaf nodes
-3. **Condense** — when enough D0 nodes accumulate, they're condensed into D1 nodes (and so on up)
-4. **Escalate** — if a summary is too long, escalate: L1 detailed → L2 bullets → L3 deterministic truncate
-5. **Assemble** — active context = system prompt + highest-depth summaries + fresh tail
-6. **Retrieve** — agent uses `lcm_grep`/`lcm_describe`/`lcm_expand`/`lcm_expand_query` to drill into compacted history or synthesize answers from expanded context
+1. **Ingest** — each message is stored in the local SQLite history before any compaction happens
+2. **Compact** — when context pressure rises, older messages outside the fresh tail are summarized into leaf nodes
+3. **Condense** — when enough leaf nodes accumulate, they are rolled up into higher-level summaries
+4. **Escalate** — long summaries are trimmed through the staged L1 → L2 → L3 path so they always converge
+5. **Assemble** — the active prompt uses the system prompt, the best available summaries, and the fresh tail
+6. **Retrieve** — the agent can call `lcm_grep`, `lcm_describe`, `lcm_expand`, or `lcm_expand_query` to drill back into compacted history
 
-## Architecture
+The enhancement layer mainly affects steps 1 and 6: it makes ingestion safer for messy chat content and makes retrieval more robust across human language and structured payloads.
+
+## Repository layout
 
 ```
-hermes-lcm/
+hermes-lcm-enhanced/
 ├── plugin.yaml      # manifest
 ├── __init__.py      # register(ctx) → ctx.register_context_engine()
 ├── engine.py        # LCMEngine(ContextEngine) — main orchestrator
@@ -370,7 +378,7 @@ hermes-lcm/
 ├── escalation.py    # L1 → L2 → L3 guaranteed convergence
 ├── config.py        # LCMConfig + env var overrides
 ├── command.py       # /lcm slash command handlers for gateway diagnostics
-├── tokens.py        # tiktoken with char-based fallback
+├── tokens.py        # token counting with multilingual fallback heuristics
 ├── schemas.py       # tool schemas (what the LLM sees)
 ├── tools.py         # tool handlers (lcm_grep, lcm_describe, lcm_expand, lcm_expand_query)
 └── tests/           # standalone pytest coverage
@@ -385,14 +393,16 @@ python -m pytest tests/ -v
 
 No Hermes Agent checkout required — the test suite includes a lightweight ABC stub so it runs standalone.
 
-## Context Engine Slot
+## Context engine slot
 
-Requires the **pluggable context engine slot** — an ABC (`ContextEngine`) in
-hermes-agent core that makes the `ContextCompressor` swappable via the plugin
-system. Config-driven selection still happens via `context.engine` in
-`config.yaml`, but standalone installs now come from the canonical general-plugin
-path `~/.hermes/plugins/hermes-lcm` rather than the older in-repo
-`plugins/context_engine/` layout.
+This repo still targets the **pluggable context engine slot** — the `ContextEngine`
+interface in Hermes core that lets the host swap out the compressor behavior.
+Configuration still uses `context.engine: lcm`, while the plugin itself is
+installed as a standalone checkout under `~/.hermes/plugins/hermes-lcm`.
+
+Compared with the older in-repo layout, this packaging keeps the plugin easier to
+update, easier to fork, and easier to keep aligned with the enhancements merged
+into `hermes-lcm-enhanced`.
 
 - **PR:** [NousResearch/hermes-agent#7464](https://github.com/NousResearch/hermes-agent/pull/7464) (supersedes [#6126](https://github.com/NousResearch/hermes-agent/pull/6126), [#5700](https://github.com/NousResearch/hermes-agent/pull/5700))
 - **Issue:** [NousResearch/hermes-agent#5701](https://github.com/NousResearch/hermes-agent/issues/5701) (closed by #7464)
