@@ -152,6 +152,15 @@ class TestTokens:
     def test_count_tokens_nonempty(self):
         assert count_tokens("hello world") > 0
 
+    def test_count_tokens_cjk_and_emoji_are_supported(self):
+        assert count_tokens("你好世界") >= 4
+        assert count_tokens("こんにちは世界") >= 4
+        assert count_tokens("😀😀") >= 2
+
+    def test_count_tokens_structured_content(self):
+        assert count_tokens([{"type": "text", "text": "hello"}]) > 0
+        assert count_tokens({"text": "你好"}) >= 2
+
     def test_count_message_tokens(self):
         msg = {"role": "user", "content": "hello world this is a test"}
         assert count_message_tokens(msg) > 0

@@ -2,8 +2,8 @@
   <img src="banner.png" alt="HERMES-LCM" width="800">
 </p>
 
-[![CI](https://github.com/stephenschoettler/hermes-lcm/actions/workflows/ci.yml/badge.svg)](https://github.com/stephenschoettler/hermes-lcm/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/stephenschoettler/hermes-lcm)](https://github.com/stephenschoettler/hermes-lcm/releases)
+[![CI](https://github.com/LaierX/hermes-lcm-enhanced/actions/workflows/ci.yml/badge.svg)](https://github.com/LaierX/hermes-lcm-enhanced/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/LaierX/hermes-lcm-enhanced)](https://github.com/LaierX/hermes-lcm-enhanced/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Lossless Context Management plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent)**
@@ -11,7 +11,7 @@
 > Bounded context, unbounded memory. Nothing is ever lost.
 
 Based on the [LCM paper](https://papers.voltropy.com/LCM) by Ehrlich & Blackman (Voltropy PBC, Feb 2026).
-Inspired by [lossless-claw](https://github.com/martian-engineering/lossless-claw) for OpenClaw.
+Built as a Hermes-compatible lossless context management plugin.
 
 ---
 
@@ -50,6 +50,8 @@ into anything that was compacted.
 - **Large tool-output handling** — opt-in externalization for oversized tool results, inspectable later via `externalized_ref`
 - **Optional transcript GC** — opt-in rewrite of already-externalized summarized tool-result rows to compact GC placeholders instead of deleting them
 - **Current-turn search** — live messages ingested before tool execution
+- **Assistant error hygiene** — empty or aborted assistant stubs are skipped before storage, while partial error content is still preserved
+- **CJK-aware token fallback** — multilingual text estimates stay closer to real tokenizer output when tiktoken is unavailable
 - **Session filtering** — exclude noisy sessions entirely or mark them read-only with glob patterns
 - **Profile-scoped** — separate DB per Hermes profile
 
@@ -84,14 +86,14 @@ That is why LCM positioning should focus on **retrieval quality, autonomy, and d
 Canonical install path: clone `hermes-lcm` as a **general user plugin**.
 
 ```bash
-git clone https://github.com/stephenschoettler/hermes-lcm \
+git clone https://github.com/LaierX/hermes-lcm-enhanced \
   ~/.hermes/plugins/hermes-lcm
 ```
 
 For a profile-specific install:
 
 ```bash
-git clone https://github.com/stephenschoettler/hermes-lcm \
+git clone https://github.com/LaierX/hermes-lcm-enhanced \
   ~/.hermes/profiles/myprofile/plugins/hermes-lcm
 ```
 
@@ -250,7 +252,7 @@ Important boundaries:
 - payload files are **not** deleted by transcript GC; retrieval stays lossless via `externalized_ref`
 - transcript GC updates the stored row content and therefore changes raw-message searchability: search should still find summaries / refs, but `lcm_grep` will no longer match the original giant tool blob text after GC
 
-Pattern syntax matches `lossless-claw`:
+Pattern syntax matches the repository's session pattern engine:
 - `*` matches within one colon-delimited segment
 - `**` can span across colons
 
@@ -390,8 +392,7 @@ hermes-agent core that makes the `ContextCompressor` swappable via the plugin
 system. Config-driven selection still happens via `context.engine` in
 `config.yaml`, but standalone installs now come from the canonical general-plugin
 path `~/.hermes/plugins/hermes-lcm` rather than the older in-repo
-`plugins/context_engine/` layout. Same pattern as OpenClaw's `contextEngine`
-slot + `lossless-claw`.
+`plugins/context_engine/` layout.
 
 - **PR:** [NousResearch/hermes-agent#7464](https://github.com/NousResearch/hermes-agent/pull/7464) (supersedes [#6126](https://github.com/NousResearch/hermes-agent/pull/6126), [#5700](https://github.com/NousResearch/hermes-agent/pull/5700))
 - **Issue:** [NousResearch/hermes-agent#5701](https://github.com/NousResearch/hermes-agent/issues/5701) (closed by #7464)
@@ -406,7 +407,7 @@ Issues and PRs welcome. This project has active community contributors and CI ru
 - **Tests required** — run `python -m pytest tests/ -v` before submitting
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for issue, branch, validation, and PR guidance.
-See the [releases page](https://github.com/stephenschoettler/hermes-lcm/releases) for changelogs.
+See the [releases page](https://github.com/LaierX/hermes-lcm-enhanced/releases) for changelogs.
 
 ## License
 

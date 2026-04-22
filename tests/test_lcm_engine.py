@@ -248,6 +248,19 @@ class TestEngineIngest:
         count = engine._store.get_session_count("test-session")
         assert count == 2  # not duplicated
 
+    def test_ingest_skips_empty_error_and_aborted_assistant_messages(self, engine):
+        messages = [
+            {"role": "user", "content": "ping"},
+            {"role": "assistant", "content": [], "stopReason": "error"},
+            {"role": "assistant", "content": "", "stop_reason": "aborted"},
+            {"role": "assistant", "content": "pong"},
+        ]
+
+        engine._ingest_messages(messages)
+
+        count = engine._store.get_session_count("test-session")
+        assert count == 2
+
 
 class TestEngineCompress:
     def _make_long_conversation(self, n_turns=20):

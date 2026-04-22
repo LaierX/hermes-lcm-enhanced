@@ -576,9 +576,11 @@ class LCMEngine(ContextEngine):
         self._context_probe_persistable = False
         self._last_overflow_recovery_failed = False
         self._last_condensation_suppressed_reason = ""
+        self.compression_count = 0
+        self.last_prompt_tokens = 0
+        self.last_completion_tokens = 0
+        self.last_total_tokens = 0
 
-        # Retain DAG nodes across sessions based on config.
-        #   -1  → keep all nodes
         #    0  → delete everything
         #    N  → keep nodes at depth >= N (e.g. 2 keeps d2+)
         retain = self._config.new_session_retain_depth
@@ -773,6 +775,41 @@ class LCMEngine(ContextEngine):
                 ", ".join(self._session_match_keys),
             )
 
+    @staticmethod
+    def _message_has_meaningful_content(content: Any) -> bool:
+        if content is None:
+            return False
+        if isinstance(content, str):
+            return bool(content.strip())
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, str) and block.strip():
+                    return True
+                if isinstance(block, dict):
+                    text = block.get("text") or block.get("content")
+                    if isinstance(text, str) and text.strip():
+                        return True
+                    if text not in (None, "", [], {}):
+                        return True
+            return False
+        if isinstance(content, dict):
+            text = content.get("text") or content.get("content")
+            if isinstance(text, str):
+                return bool(text.strip())
+            return bool(text)
+        return bool(str(content).strip())
+
+    @classmethod
+    def _should_skip_message(cls, msg: Dict[str, Any]) -> bool:
+        if msg.get("role") != "assistant":
+            return False
+        stop_reason = str(
+            msg.get("stopReason") or msg.get("stop_reason") or ""
+        ).strip().lower()
+        if stop_reason not in {"error", "aborted"}:
+            return False
+        return not cls._message_has_meaningful_content(msg.get("content"))
+
     # -- Internal: message ingestion ---------------------------------------
 
     def _ingest_messages(self, messages: List[Dict[str, Any]]) -> None:
@@ -806,6 +843,11 @@ class LCMEngine(ContextEngine):
         new_messages = messages[cursor:] if cursor < n else []
 
         if not new_messages:
+            return
+
+        new_messages = [msg for msg in new_messages if not self._should_skip_message(msg)]
+        if not new_messages:
+            self._ingest_cursor = n
             return
 
         estimates = [count_message_tokens(m) for m in new_messages]

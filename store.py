@@ -39,6 +39,7 @@ from .search_query import (
     should_apply_directness_rank_adjustment,
 )
 from .tokens import count_message_tokens
+from .extraction import sanitize_pre_compaction_content
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,13 @@ _UNKNOWN_SOURCE = "unknown"
 def _normalize_source_value(source: str | None) -> str:
     normalized = (source or "").strip()
     return normalized or _UNKNOWN_SOURCE
+
+
+def _normalize_content_value(content: Any) -> str | None:
+    if content is None:
+        return None
+    normalized = sanitize_pre_compaction_content(content)
+    return normalized if normalized is not None else None
 
 
 def _source_filter_clause(column: str, source: str | None) -> tuple[str | None, list[str]]:
@@ -256,7 +264,7 @@ class MessageStore:
                 session_id,
                 _normalize_source_value(source),
                 msg.get("role", "unknown"),
-                msg.get("content"),
+                _normalize_content_value(msg.get("content")),
                 msg.get("tool_call_id"),
                 tc_json,
                 msg.get("tool_name"),
@@ -291,7 +299,7 @@ class MessageStore:
                         session_id,
                         _normalize_source_value(source),
                         msg.get("role", "unknown"),
-                        msg.get("content"),
+                        _normalize_content_value(msg.get("content")),
                         msg.get("tool_call_id"),
                         tc_json,
                         msg.get("tool_name"),
