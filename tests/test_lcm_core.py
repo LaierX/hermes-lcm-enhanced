@@ -599,6 +599,72 @@ class TestMessageStore:
 
         store.close()
 
+    def test_store_init_waits_out_long_write_lock_before_configuring_pragmas(self, tmp_path):
+        db_path = tmp_path / "init-busy-timeout.db"
+        holder = MessageStore(db_path)
+        holder.close()
+
+        lock_conn = sqlite3.connect(db_path, timeout=1.0, check_same_thread=False)
+        lock_conn.execute("PRAGMA journal_mode=WAL")
+        lock_conn.execute("BEGIN IMMEDIATE")
+        lock_conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, token_estimate, pinned) VALUES (?, ?, ?, ?, ?, ?)",
+            ("hold", "user", "holding write lock", 1.0, 1, 0),
+        )
+
+        def release_lock():
+            time.sleep(6.2)
+            lock_conn.commit()
+            lock_conn.close()
+
+        releaser = threading.Thread(target=release_lock, daemon=True)
+        releaser.start()
+
+        start = time.monotonic()
+        store = MessageStore(db_path)
+        elapsed = time.monotonic() - start
+        releaser.join(timeout=1.0)
+
+        assert elapsed >= 6.0
+        assert store.get_session_count("hold") == 1
+        assert store._conn.execute("PRAGMA busy_timeout").fetchone()[0] >= 30000
+        store.close()
+
+    def test_append_batch_retries_after_transient_busy_timeout_expires(self, tmp_path, monkeypatch):
+        db_path = tmp_path / "busy-retry.db"
+        store = MessageStore(db_path)
+
+        monkeypatch.setattr(store, "_WRITE_RETRY_MIN_S", 0.01)
+        monkeypatch.setattr(store, "_WRITE_RETRY_MAX_S", 0.02)
+        store._conn.execute("PRAGMA busy_timeout=100")
+
+        lock_conn = sqlite3.connect(db_path, timeout=1.0, check_same_thread=False)
+        lock_conn.execute("PRAGMA journal_mode=WAL")
+        lock_conn.execute("BEGIN IMMEDIATE")
+        lock_conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, token_estimate, pinned) VALUES (?, ?, ?, ?, ?, ?)",
+            ("hold", "user", "holding write lock", 1.0, 1, 0),
+        )
+
+        def release_lock():
+            time.sleep(0.35)
+            lock_conn.commit()
+            lock_conn.close()
+
+        releaser = threading.Thread(target=release_lock, daemon=True)
+        releaser.start()
+
+        ids = store.append_batch(
+            "sess1",
+            [{"role": "user", "content": "writer survives retry"}],
+            [1],
+        )
+        releaser.join(timeout=1.0)
+
+        assert len(ids) == 1
+        assert store.get_session_count("sess1") == 1
+        store.close()
+
     def test_search_sort_modes_apply_before_limit(self, store):
         older_strong = store.append(
             "sess1",

@@ -9,7 +9,9 @@ row identity (`store_id`) for DAG/source lookup.
 
 import json
 import logging
+import random
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -166,16 +168,26 @@ def _fts_primary_value(result: Dict[str, Any], sort: str | None) -> float:
 class MessageStore:
     """SQLite-backed immutable message store."""
 
+    _WRITE_MAX_RETRIES = 300
+    _WRITE_RETRY_MIN_S = 0.02
+    _WRITE_RETRY_MAX_S = 0.15
+
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: Optional[sqlite3.Connection] = None
+        self._write_lock = threading.Lock()
         self._init_db()
 
     def _init_db(self):
-        self._conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
+        self._conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=5.0,
+            check_same_thread=False,
+            isolation_level=None,
+        )
         configure_connection(self._conn)
-        self._conn.executescript("""
+        self._execute_write(lambda conn: conn.executescript("""
             CREATE TABLE IF NOT EXISTS messages (
                 store_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT NOT NULL,
@@ -198,44 +210,80 @@ class MessageStore:
                 key TEXT PRIMARY KEY,
                 value TEXT
             );
-        """)
-        ensure_external_content_fts(
-            self._conn,
-            ExternalContentFtsSpec(
-                table_name="messages_fts",
-                content_table="messages",
-                content_rowid="store_id",
-                indexed_column="content",
-                trigger_sqls=(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS msg_fts_insert
-                        AFTER INSERT ON messages BEGIN
-                        INSERT INTO messages_fts(rowid, content)
-                            VALUES (new.store_id, new.content);
-                    END;
-                    """,
-                    """
-                    CREATE TRIGGER IF NOT EXISTS msg_fts_delete
-                        AFTER DELETE ON messages BEGIN
-                        INSERT INTO messages_fts(messages_fts, rowid, content)
-                            VALUES('delete', old.store_id, old.content);
-                    END;
-                    """,
-                    """
-                    CREATE TRIGGER IF NOT EXISTS msg_fts_update
-                        AFTER UPDATE OF content ON messages BEGIN
-                        INSERT INTO messages_fts(messages_fts, rowid, content)
-                            VALUES('delete', old.store_id, old.content);
-                        INSERT INTO messages_fts(rowid, content)
-                            VALUES (new.store_id, new.content);
-                    END;
-                    """,
+        """))
+
+        def initialize_fts_and_migrations(conn: sqlite3.Connection) -> None:
+            ensure_external_content_fts(
+                conn,
+                ExternalContentFtsSpec(
+                    table_name="messages_fts",
+                    content_table="messages",
+                    content_rowid="store_id",
+                    indexed_column="content",
+                    trigger_sqls=(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS msg_fts_insert
+                            AFTER INSERT ON messages BEGIN
+                            INSERT INTO messages_fts(rowid, content)
+                                VALUES (new.store_id, new.content);
+                        END;
+                        """,
+                        """
+                        CREATE TRIGGER IF NOT EXISTS msg_fts_delete
+                            AFTER DELETE ON messages BEGIN
+                            INSERT INTO messages_fts(messages_fts, rowid, content)
+                                VALUES('delete', old.store_id, old.content);
+                        END;
+                        """,
+                        """
+                        CREATE TRIGGER IF NOT EXISTS msg_fts_update
+                            AFTER UPDATE OF content ON messages BEGIN
+                            INSERT INTO messages_fts(messages_fts, rowid, content)
+                                VALUES('delete', old.store_id, old.content);
+                            INSERT INTO messages_fts(rowid, content)
+                                VALUES (new.store_id, new.content);
+                        END;
+                        """,
+                    ),
                 ),
-            ),
-        )
-        run_versioned_migrations(self._conn)
-        self._ensure_source_column()
-        self._conn.commit()
+            )
+            run_versioned_migrations(conn)
+            self._ensure_source_column()
+
+        self._execute_write(initialize_fts_and_migrations)
+
+    def _execute_write(self, fn):
+        """Run a SQLite write transaction with retry for transient WAL locks."""
+        if self._conn is None:
+            raise RuntimeError("MessageStore connection is closed")
+
+        for attempt in range(self._WRITE_MAX_RETRIES):
+            with self._write_lock:
+                try:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    result = fn(self._conn)
+                    self._conn.commit()
+                    return result
+                except sqlite3.OperationalError as exc:
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                    message = str(exc).lower()
+                    is_lock_error = "locked" in message or "busy" in message
+                    if not is_lock_error or attempt >= self._WRITE_MAX_RETRIES - 1:
+                        raise
+                except Exception:
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                    raise
+
+            delay = random.uniform(self._WRITE_RETRY_MIN_S, self._WRITE_RETRY_MAX_S)
+            time.sleep(delay)
+
+        raise sqlite3.OperationalError("database is locked")
 
     def _ensure_source_column(self) -> None:
         columns = {
@@ -255,26 +303,28 @@ class MessageStore:
         tool_calls = msg.get("tool_calls")
         tc_json = json.dumps(tool_calls) if tool_calls else None
 
-        cur = self._conn.execute(
-            """INSERT INTO messages
-               (session_id, source, role, content, tool_call_id, tool_calls,
-                tool_name, timestamp, token_estimate, pinned)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                session_id,
-                _normalize_source_value(source),
-                msg.get("role", "unknown"),
-                _normalize_content_value(msg.get("content")),
-                msg.get("tool_call_id"),
-                tc_json,
-                msg.get("tool_name"),
-                time.time(),
-                token_estimate,
-                0,
-            ),
-        )
-        self._conn.commit()
-        return cur.lastrowid
+        def write(conn: sqlite3.Connection) -> int:
+            cur = conn.execute(
+                """INSERT INTO messages
+                   (session_id, source, role, content, tool_call_id, tool_calls,
+                    tool_name, timestamp, token_estimate, pinned)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    session_id,
+                    _normalize_source_value(source),
+                    msg.get("role", "unknown"),
+                    _normalize_content_value(msg.get("content")),
+                    msg.get("tool_call_id"),
+                    tc_json,
+                    msg.get("tool_name"),
+                    time.time(),
+                    token_estimate,
+                    0,
+                ),
+            )
+            return cur.lastrowid
+
+        return self._execute_write(write)
 
     def append_batch(self, session_id: str,
                      messages: List[Dict[str, Any]],
@@ -286,11 +336,13 @@ class MessageStore:
 
         ids = []
         ts = time.time()
-        with self._conn:
+
+        def write(conn: sqlite3.Connection) -> List[int]:
+            ids.clear()
             for msg, est in zip(messages, token_estimates):
                 tc = msg.get("tool_calls")
                 tc_json = json.dumps(tc) if tc else None
-                cur = self._conn.execute(
+                cur = conn.execute(
                     """INSERT INTO messages
                        (session_id, source, role, content, tool_call_id, tool_calls,
                         tool_name, timestamp, token_estimate, pinned)
@@ -309,7 +361,9 @@ class MessageStore:
                     ),
                 )
                 ids.append(cur.lastrowid)
-        return ids
+            return list(ids)
+
+        return self._execute_write(write)
 
     def delete_session_messages(self, session_id: str) -> int:
         """Delete all messages for a session. Returns count deleted."""
@@ -347,18 +401,15 @@ class MessageStore:
         return True
 
     def pin(self, store_id: int) -> None:
-
         """Mark a message as pinned (protected from pruning)."""
-        self._conn.execute(
+        self._execute_write(lambda conn: conn.execute(
             "UPDATE messages SET pinned = 1 WHERE store_id = ?", (store_id,)
-        )
-        self._conn.commit()
+        ))
 
     def unpin(self, store_id: int) -> None:
-        self._conn.execute(
+        self._execute_write(lambda conn: conn.execute(
             "UPDATE messages SET pinned = 0 WHERE store_id = ?", (store_id,)
-        )
-        self._conn.commit()
+        ))
 
     # -- Read operations ----------------------------------------------------
 
